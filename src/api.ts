@@ -2034,6 +2034,10 @@ export const api = {
     if (offset != null) params.set("offset", String(offset));
     return request<{ items: OrderItem[]; has_more: boolean }>(`/orders${params.toString() ? `?${params}` : ""}`);
   },
+  getOrdersForPeriod: (statusFilter: "new" | "accepted" | "all", dateFrom: string, dateTo: string, signal: AbortSignal) => {
+    const params = new URLSearchParams({ status_filter: statusFilter, date_from: dateFrom, date_to: dateTo, all_in_period: "true" });
+    return request<{ items: OrderItem[]; has_more: boolean }>(`/orders?${params}`, { signal });
+  },
   getOrder: (id: number) => request<OrderItem>(`/orders/${id}`),
   acceptOrder: (id: number) => request<OrderItem>(`/orders/${id}/accept`, { method: "PATCH" }),
   reports: {
