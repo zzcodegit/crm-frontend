@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api";
-import type { OrderItem } from "../api";
+import type { OrderPeriodRow } from "../api";
 import { useAuth } from "../contexts/AuthContext";
 
 type Filter = "new" | "accepted" | "all";
@@ -17,7 +17,7 @@ export default function Orders() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const isAdmin = Boolean(user?.is_admin);
-  const [orders, setOrders] = useState<OrderItem[]>([]);
+  const [orders, setOrders] = useState<OrderPeriodRow[]>([]);
   const [completedRequest, setCompletedRequest] = useState("");
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
