@@ -658,6 +658,10 @@ export interface OrderLineItem {
   characteristic_name: string | null;
   vat_rate_name: string | null;
 }
+export type OrderPeriodRow = Pick<OrderItem,
+  "id" | "order_number" | "date" | "status" | "consultant" | "warehouse" | "warehouse_name" | "total"
+>;
+
 export interface OrderItem {
   id: number;
   status: string | null;
@@ -2036,7 +2040,7 @@ export const api = {
   },
   getOrdersForPeriod: (statusFilter: "new" | "accepted" | "all", dateFrom: string, dateTo: string, signal: AbortSignal) => {
     const params = new URLSearchParams({ status_filter: statusFilter, date_from: dateFrom, date_to: dateTo, all_in_period: "true" });
-    return request<{ items: OrderItem[]; has_more: boolean }>(`/orders?${params}`, { signal });
+    return request<{ items: OrderPeriodRow[]; has_more: boolean }>(`/orders?${params}`, { signal });
   },
   getOrder: (id: number) => request<OrderItem>(`/orders/${id}`),
   acceptOrder: (id: number) => request<OrderItem>(`/orders/${id}/accept`, { method: "PATCH" }),
