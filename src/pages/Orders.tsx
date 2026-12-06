@@ -6,20 +6,31 @@ import { useAuth } from "../contexts/AuthContext";
 
 type Filter = "new" | "accepted" | "all";
 
+function moscowToday(): string {
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date());
+  return ["year", "month", "day"].map((name) => parts.find((part) => part.type === name)?.value).join("-");
+}
+
 export default function Orders() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const isAdmin = Boolean(user?.is_admin);
   const [orders, setOrders] = useState<OrderItem[]>([]);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const [completedRequest, setCompletedRequest] = useState("");
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
-  const [filter, setFilter] = useState<Filter>("new");
+  const [filter, setFilter] = useState<Filter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [showFilters, setShowFilters] = useState(false);
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
+  const today = moscowToday();
+  const [dateFrom, setDateFrom] = useState(today);
+  const [dateTo, setDateTo] = useState(today);
+  const activePeriod = dateFrom !== today || dateTo !== today;
+  const validPeriod = Boolean(dateFrom && dateTo && dateFrom <= dateTo);
+  const requestKey = JSON.stringify([filter, dateFrom, dateTo]);
+  const loading = validPeriod && completedRequest !== requestKey;
   const [minSum, setMinSum] = useState("");
   const [maxSum, setMaxSum] = useState("");
   const [consultantFilter, setConsultantFilter] = useState("");
@@ -34,28 +45,29 @@ export default function Orders() {
     return new Date(v);
   };
 
-  const loadOrders = (offset: number, append: boolean) => {
-    const load = append ? setLoadingMore : setLoading;
-    load(true);
-    setError("");
-    api.getOrders(filter, offset)
-      .then((res) => {
-        const items = Array.isArray(res) ? res : (res?.items ?? []);
-        const has_more = Array.isArray(res) ? false : (res?.has_more ?? false);
-        setOrders((prev) => (append ? [...prev, ...items] : items));
-        setHasMore(has_more);
-      })
-      .catch((e) => setError(e instanceof Error ? e.message : "Ошибка"))
-      .finally(() => { load(false); });
-  };
-
   useEffect(() => {
-    loadOrders(0, false);
-  }, [filter]);
-
-  useEffect(() => {
+    const controller = new AbortController();
+    setCompletedRequest("");
+    setOrders([]);
     setSelectedIds(new Set());
-  }, [filter]);
+    setError("");
+    if (!validPeriod) return () => controller.abort();
+    api.getOrdersForPeriod(filter, dateFrom, dateTo, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        if (!Array.isArray(result?.items) || result.has_more !== false) {
+          throw new Error("Не получен полный список за период.");
+        }
+        setOrders(result.items);
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Ошибка загрузки заказов.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setCompletedRequest(requestKey);
+      });
+    return () => controller.abort();
+  }, [dateFrom, dateTo, filter, requestKey, validPeriod]);
 
   const filteredOrders = useMemo(() => {
     return (orders ?? []).filter((o) => {
@@ -67,23 +79,12 @@ export default function Orders() {
           (o.warehouse ?? o.warehouse_name)?.toLowerCase().includes(query);
         if (!matchesSearch) return false;
       }
-      if (dateFrom && o.date) {
-        const orderTs = parseLocalDate(o.date).getTime();
-        const fromTs = parseLocalDate(dateFrom).getTime();
-        if (orderTs < fromTs) return false;
-      }
-      if (dateTo && o.date) {
-        const orderTs = parseLocalDate(o.date).getTime();
-        const toDate = parseLocalDate(dateTo);
-        toDate.setHours(23, 59, 59, 999);
-        if (orderTs > toDate.getTime()) return false;
-      }
       if (minSum && o.total < Number(minSum)) return false;
       if (maxSum && o.total > Number(maxSum)) return false;
       if (consultantFilter && (o.consultant || "").trim() !== consultantFilter) return false;
       return true;
     });
-  }, [orders, searchQuery, dateFrom, dateTo, minSum, maxSum, consultantFilter]);
+  }, [orders, searchQuery, minSum, maxSum, consultantFilter]);
 
   const newOrdersInView = useMemo(
     () => filteredOrders.filter((o) => o.status === "new"),
@@ -137,7 +138,32 @@ export default function Orders() {
     setBulkAccepting(false);
   }, [selectedIds, orders]);
 
-  const handleShowMore = () => loadOrders(orders.length, true);
+  const handleExport = async () => {
+    if (loading || !validPeriod || !filteredOrders.length) return;
+    // Exactly the displayed filter result, with no private client fields.
+    const rows = filteredOrders.map((order) => [
+      order.order_number || String(order.id),
+      order.date?.slice(0, 10) ?? "",
+      order.status === "new" ? "Новый" : "Принят",
+      order.consultant ?? "",
+      order.warehouse ?? order.warehouse_name ?? "",
+      order.total ?? 0,
+    ]);
+    setExporting(true);
+    try {
+      const { utils, writeFile } = await import("xlsx");
+      const workbook = utils.book_new();
+      utils.book_append_sheet(workbook, utils.aoa_to_sheet([
+        ["Номер", "Дата", "Статус", "Консультант", "Склад", "Сумма"],
+        ...rows,
+      ]), "Заказы");
+      writeFile(workbook, `orders-${dateFrom}-${dateTo}.xlsx`);
+    } catch {
+      setError("Не удалось сохранить выгрузку заказов.");
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const consultantOptions = useMemo(
     () =>
@@ -148,17 +174,6 @@ export default function Orders() {
   );
 
   const acceptedCount = orders.filter((o) => o.status === "accepted").length;
-
-  if (loading) {
-    return (
-      <div className="animate-slide-in">
-        <div className="flex items-center gap-2 mb-8">
-          <div className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
-          <span className="text-sm" style={{ color: 'var(--text-secondary)' }}>Загрузка заказов...</span>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="animate-slide-in max-w-7xl">
@@ -263,19 +278,19 @@ export default function Orders() {
               onClick={() => setShowFilters(!showFilters)}
               className="w-full sm:w-auto px-4 py-2.5 rounded-md text-sm font-medium transition-all inline-flex items-center justify-center gap-2 whitespace-nowrap"
               style={{
-                backgroundColor: showFilters || dateFrom || dateTo || minSum || maxSum || consultantFilter ? 'var(--accent)' : 'var(--bg-primary)',
-                color: showFilters || dateFrom || dateTo || minSum || maxSum || consultantFilter ? '#ffffff' : 'var(--text-primary)',
-                border: `1px solid ${showFilters || dateFrom || dateTo || minSum || maxSum || consultantFilter ? 'var(--accent)' : 'var(--border)'}`,
-                boxShadow: showFilters || dateFrom || dateTo || minSum || maxSum || consultantFilter ? '0 2px 8px var(--shadow)' : 'none',
+                backgroundColor: showFilters || activePeriod || minSum || maxSum || consultantFilter ? 'var(--accent)' : 'var(--bg-primary)',
+                color: showFilters || activePeriod || minSum || maxSum || consultantFilter ? '#ffffff' : 'var(--text-primary)',
+                border: `1px solid ${showFilters || activePeriod || minSum || maxSum || consultantFilter ? 'var(--accent)' : 'var(--border)'}`,
+                boxShadow: showFilters || activePeriod || minSum || maxSum || consultantFilter ? '0 2px 8px var(--shadow)' : 'none',
               }}
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>
               </svg>
               <span>Фильтры</span>
-              {(dateFrom || dateTo || minSum || maxSum || consultantFilter) && (
+              {(activePeriod || minSum || maxSum || consultantFilter) && (
                 <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-xs font-bold bg-white" style={{ color: 'var(--accent)' }}>
-                  {[dateFrom, dateTo, minSum, maxSum, consultantFilter].filter(Boolean).length}
+                  {[activePeriod, minSum, maxSum, consultantFilter].filter(Boolean).length}
                 </span>
               )}
             </button>
@@ -433,16 +448,16 @@ export default function Orders() {
             </div>
             
             {/* Clear Filters Button */}
-            {(dateFrom || dateTo || minSum || maxSum || consultantFilter) && (
+            {(activePeriod || minSum || maxSum || consultantFilter) && (
               <div className="flex justify-between items-center pt-2" style={{ borderTop: '1px solid var(--border)' }}>
                 <span className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
-                  Активных фильтров: {[dateFrom, dateTo, minSum, maxSum, consultantFilter].filter(Boolean).length}
+                  Активных фильтров: {[activePeriod, minSum, maxSum, consultantFilter].filter(Boolean).length}
                 </span>
                 <button
                   type="button"
                   onClick={() => {
-                    setDateFrom("");
-                    setDateTo("");
+                    setDateFrom(today);
+                    setDateTo(today);
                     setMinSum("");
                     setMaxSum("");
                     setConsultantFilter("");
@@ -484,7 +499,19 @@ export default function Orders() {
         </div>
       )}
 
-      {isAdmin && newOrdersInView.length > 0 && (
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <span className="text-sm" style={{ color: "var(--text-secondary)" }}>
+          {validPeriod ? `Период: ${dateFrom} — ${dateTo}` : "Укажите корректные даты начала и окончания."}
+        </span>
+        <button type="button" disabled={loading || exporting || !validPeriod || !filteredOrders.length}
+          onClick={() => void handleExport()}
+          className="rounded-lg px-3 py-2 text-sm font-medium disabled:opacity-50"
+          style={{ color: "var(--text-primary)", border: "1px solid var(--border)" }}>
+          {exporting ? "Сохраняем…" : "Выгрузить XLSX"}
+        </button>
+      </div>
+
+      {!loading && validPeriod && isAdmin && newOrdersInView.length > 0 && (
         <div
           className="mb-4 flex flex-wrap items-center gap-2 sm:gap-3 rounded-xl px-4 py-3"
           style={{ backgroundColor: "var(--bg-secondary)", border: "1px solid var(--border)" }}
@@ -528,7 +555,9 @@ export default function Orders() {
       )}
       
       {/* Orders Grid */}
-      {filteredOrders.length === 0 ? (
+      {loading ? (
+        <div role="status" className="py-10 text-center" style={{ color: "var(--text-secondary)" }}>Загрузка заказов…</div>
+      ) : !validPeriod ? null : filteredOrders.length === 0 ? (
         <div 
           className="rounded-xl p-20 text-center"
           style={{ 
@@ -749,23 +778,6 @@ export default function Orders() {
               </div>
             </div>
           ))}
-          {hasMore && (
-            <div className="pt-4 flex justify-center">
-              <button
-                type="button"
-                onClick={handleShowMore}
-                disabled={loadingMore}
-                className="px-6 py-3 rounded-xl font-medium transition-all"
-                style={{
-                  backgroundColor: 'var(--accent-light)',
-                  color: 'var(--accent)',
-                  border: '1px solid var(--accent)',
-                }}
-              >
-                {loadingMore ? "Загрузка…" : "Показать ещё"}
-              </button>
-            </div>
-          )}
         </div>
       )}
     </div>
